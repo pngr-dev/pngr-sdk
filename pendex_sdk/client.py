@@ -132,6 +132,7 @@ class Pendex:
         priority: Priority = Priority.MEDIUM,
         escalate_after_minutes: int | None = None,
         topic: str | None = None,
+        agent_id: str | None = None,
     ) -> ItemResponse:
         payload = {
             "type": type.value,
@@ -145,6 +146,8 @@ class Pendex:
             payload["escalate_after_minutes"] = escalate_after_minutes
         if topic is not None:
             payload["topic"] = topic
+        if agent_id is not None:
+            payload["agent_id"] = agent_id
 
         resp = httpx.post(
             f"{self.base_url}/api/v1/items",

@@ -67,25 +67,12 @@ def _get_client():
 
     base_url = _get_base_url()
 
-    # Option 1: Explicit API key from env
+    # Option 1: Explicit API key from env (single-agent mode)
     if API_KEY:
         _client_cache = Pendex(api_key=API_KEY, base_url=base_url)
         return _client_cache
 
-    # Option 2: Cached agent key
-    agent_key = _load_cached_agent_key()
-    if agent_key:
-        # Verify the key still works
-        try:
-            client = Pendex(api_key=agent_key, base_url=base_url)
-            client.list(limit=1)  # Quick validation
-            _client_cache = client
-            return _client_cache
-        except Exception:
-            # Key invalid — clear cache, fall through to re-register
-            _clear_cached_agent_key()
-
-    # Option 3: Auto-register agent using user token (auto-refreshes if expired)
+    # Option 2: User token (multi-agent mode — LLM picks agent per call)
     from pendex_sdk.auth import get_stored_token
     token = get_stored_token()
     if not token:
@@ -93,24 +80,6 @@ def _get_client():
             "Not authenticated. Run: pendex login --url <server-url>"
         )
 
-    # Use user token to register or find existing agent
-    client = Pendex(token=token, base_url=base_url)
-    try:
-        agent = client.register_agent(
-            name="claude-code",
-            project="cli",
-            emoji="🤖",
-            description="Claude Code agent (auto-registered)",
-        )
-        agent_key = agent.get("api_key", "")
-        if agent_key:
-            _save_cached_agent_key(agent_key, agent.get("id", ""))
-            _client_cache = Pendex(api_key=agent_key, base_url=base_url)
-            return _client_cache
-    except Exception:
-        pass
-
-    # Fall back to user token directly
     _client_cache = Pendex(token=token, base_url=base_url)
     return _client_cache
 
@@ -211,8 +180,24 @@ TOOLS = [
                     "type": "object",
                     "description": "Optional structured metadata (model used, cost, tokens, etc.)",
                 },
+                "topic": {
+                    "type": "string",
+                    "description": "Topic/thread name. Items with the same agent + topic form a conversation thread.",
+                },
+                "agent_id": {
+                    "type": "string",
+                    "description": "Agent ID to send as. Use pendex_list_agents to see available agents. If omitted, uses the default agent.",
+                },
             },
             "required": ["type", "title", "actions"],
+        },
+    },
+    {
+        "name": "pendex_list_agents",
+        "description": "List all agents you own. Returns agent IDs, names, emojis, and colors. Use this to find the right agent_id when creating items.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
         },
     },
     {
@@ -342,8 +327,23 @@ def _handle_tool_call(name: str, arguments: dict) -> Any:
             actions=arguments.get("actions", []),
             priority=Priority(arguments.get("priority", "medium")),
             context=arguments.get("context"),
+            topic=arguments.get("topic"),
+            agent_id=arguments.get("agent_id"),
         )
         return f"Created item {item.id} [{item.priority}] {item.title}"
+
+    elif name == "pendex_list_agents":
+        import httpx as _httpx
+        resp = _httpx.get(
+            f"{client.base_url}/api/v1/agents",
+            headers=client._headers,
+        )
+        resp.raise_for_status()
+        agents = resp.json()
+        return json.dumps([
+            {"id": a["id"], "name": a["name"], "emoji": a.get("emoji"), "color": a.get("color"), "description": a.get("description")}
+            for a in agents
+        ])
 
     elif name == "pendex_create_and_wait":
         from pendex_sdk.types import ActionType, Priority
