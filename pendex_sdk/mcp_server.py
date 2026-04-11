@@ -395,8 +395,14 @@ def _handle_tool_call(name: str, arguments: dict) -> Any:
         return f"Resolved item {item.id}"
 
     elif name == "pendex_register_agent":
-        client = _get_client()
-        data = client.register_agent(
+        # register_agent needs user auth (Bearer token), not agent API key
+        from pendex_sdk.client import Pendex as _P
+        from pendex_sdk.auth import get_stored_token as _gst
+        token = _gst()
+        if not token:
+            return "Error: Not authenticated. Run: pendex login"
+        user_client = _P(token=token, base_url=_get_base_url())
+        data = user_client.register_agent(
             name=arguments["name"],
             project=arguments.get("project", "default"),
             emoji=arguments.get("emoji"),
@@ -418,12 +424,15 @@ def _handle_tool_call(name: str, arguments: dict) -> Any:
             if field in arguments and arguments[field] is not None:
                 payload[field] = arguments[field]
 
+        # update_agent needs user auth (Bearer token)
+        from pendex_sdk.auth import get_stored_token as _gst2
         import httpx as _httpx
-        client = _get_client()
+        token = _gst2()
+        headers = {"Authorization": f"Bearer {token}"} if token else client._headers
         resp = _httpx.patch(
-            f"{client.base_url}/api/v1/agents/{agent_id}",
+            f"{_get_base_url()}/api/v1/agents/{agent_id}",
             json=payload,
-            headers=client._headers,
+            headers=headers,
         )
         resp.raise_for_status()
         data = resp.json()
