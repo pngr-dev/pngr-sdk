@@ -75,15 +75,22 @@ def _get_client():
     # Option 2: Cached agent key
     agent_key = _load_cached_agent_key()
     if agent_key:
-        _client_cache = Pendex(api_key=agent_key, base_url=base_url)
-        return _client_cache
+        # Verify the key still works
+        try:
+            client = Pendex(api_key=agent_key, base_url=base_url)
+            client.list(limit=1)  # Quick validation
+            _client_cache = client
+            return _client_cache
+        except Exception:
+            # Key invalid — clear cache, fall through to re-register
+            _clear_cached_agent_key()
 
-    # Option 3: Auto-register agent using user token
+    # Option 3: Auto-register agent using user token (auto-refreshes if expired)
     from pendex_sdk.auth import get_stored_token
     token = get_stored_token()
     if not token:
         raise RuntimeError(
-            "Not authenticated. Run: pendex login"
+            "Not authenticated. Run: pendex login --url <server-url>"
         )
 
     # Use user token to register or find existing agent
@@ -119,6 +126,14 @@ def _load_cached_agent_key() -> str | None:
         return data.get("api_key")
     except (json.JSONDecodeError, OSError):
         return None
+
+
+def _clear_cached_agent_key():
+    """Remove cached agent key (e.g. when it's invalid)."""
+    from pathlib import Path
+    agent_file = Path.home() / ".pendex" / "agent.json"
+    if agent_file.exists():
+        agent_file.unlink()
 
 
 def _save_cached_agent_key(api_key: str, agent_id: str):
