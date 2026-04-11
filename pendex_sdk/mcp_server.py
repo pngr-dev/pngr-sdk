@@ -32,24 +32,110 @@ from typing import Any
 # MCP protocol constants
 JSONRPC_VERSION = "2.0"
 
-# Config from environment
+# Config from environment (all optional — auto-discovers from ~/.pendex/)
 API_KEY = os.environ.get("PENDEX_API_KEY", "")
-BASE_URL = os.environ.get("PENDEX_BASE_URL", "http://localhost:8000")
+BASE_URL = os.environ.get("PENDEX_BASE_URL", "")
+
+# Cached client
+_client_cache = None
+
+
+def _get_base_url() -> str:
+    """Get the Pendex server URL from env or stored credentials."""
+    if BASE_URL:
+        return BASE_URL
+    from pendex_sdk.auth import get_stored_credentials
+    creds = get_stored_credentials()
+    if creds and creds.get("base_url"):
+        return creds["base_url"]
+    return "http://localhost:8000"
 
 
 def _get_client():
-    from pendex_sdk import Dispatch
-    from pendex_sdk.auth import get_stored_token
+    """Get or create a Pendex client. Auto-discovers credentials and agent.
 
-    key = API_KEY
-    if not key:
-        # Fall back to stored credentials for user-authenticated usage
-        token = get_stored_token()
-        if token:
-            key = token
-    if not key:
-        raise RuntimeError("No API key. Set PENDEX_API_KEY or run: dispatch login")
-    return Pendex(api_key=key, base_url=BASE_URL)
+    Priority:
+    1. PENDEX_API_KEY env var (explicit agent key)
+    2. Cached agent key from ~/.pendex/agent.json
+    3. Auto-register agent using stored user token from `pendex login`
+    """
+    from pendex_sdk.client import Pendex
+
+    global _client_cache
+    if _client_cache:
+        return _client_cache
+
+    base_url = _get_base_url()
+
+    # Option 1: Explicit API key from env
+    if API_KEY:
+        _client_cache = Pendex(api_key=API_KEY, base_url=base_url)
+        return _client_cache
+
+    # Option 2: Cached agent key
+    agent_key = _load_cached_agent_key()
+    if agent_key:
+        _client_cache = Pendex(api_key=agent_key, base_url=base_url)
+        return _client_cache
+
+    # Option 3: Auto-register agent using user token
+    from pendex_sdk.auth import get_stored_token
+    token = get_stored_token()
+    if not token:
+        raise RuntimeError(
+            "Not authenticated. Run: pendex login"
+        )
+
+    # Use user token to register or find existing agent
+    client = Pendex(token=token, base_url=base_url)
+    try:
+        agent = client.register_agent(
+            name="claude-code",
+            project="cli",
+            emoji="🤖",
+            description="Claude Code agent (auto-registered)",
+        )
+        agent_key = agent.get("api_key", "")
+        if agent_key:
+            _save_cached_agent_key(agent_key, agent.get("id", ""))
+            _client_cache = Pendex(api_key=agent_key, base_url=base_url)
+            return _client_cache
+    except Exception:
+        pass
+
+    # Fall back to user token directly
+    _client_cache = Pendex(token=token, base_url=base_url)
+    return _client_cache
+
+
+def _load_cached_agent_key() -> str | None:
+    """Load cached agent API key from ~/.pendex/agent.json"""
+    from pathlib import Path
+    agent_file = Path.home() / ".pendex" / "agent.json"
+    if not agent_file.exists():
+        return None
+    try:
+        data = json.loads(agent_file.read_text())
+        return data.get("api_key")
+    except (json.JSONDecodeError, OSError):
+        return None
+
+
+def _save_cached_agent_key(api_key: str, agent_id: str):
+    """Save agent API key to ~/.pendex/agent.json for reuse across sessions."""
+    from pathlib import Path
+    agent_file = Path.home() / ".pendex" / "agent.json"
+    agent_file.parent.mkdir(parents=True, exist_ok=True)
+    agent_file.write_text(json.dumps({
+        "api_key": api_key,
+        "agent_id": agent_id,
+        "base_url": _get_base_url(),
+    }, indent=2))
+    try:
+        import os
+        os.chmod(agent_file, 0o600)
+    except (OSError, NotImplementedError):
+        pass
 
 
 TOOLS = [
@@ -165,6 +251,36 @@ TOOLS = [
         },
     },
     {
+        "name": "pendex_register_agent",
+        "description": "Register a new agent with a name, personality (color, emoji), and description. Requires user auth (pendex login). Returns the agent ID and API key.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Agent display name (e.g. 'deploy-bot')"},
+                "project": {"type": "string", "description": "Project name (default: 'default')"},
+                "emoji": {"type": "string", "description": "Emoji for the agent (e.g. '🚀')"},
+                "color": {"type": "string", "description": "Hex color (e.g. '#f97316'). Auto-assigned if not set."},
+                "description": {"type": "string", "description": "What this agent does"},
+            },
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "pendex_update_agent",
+        "description": "Update an agent's personality — name, color, emoji, or description. Use this to customize how the agent appears in the Pendex inbox.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "agent_id": {"type": "string", "description": "Agent ID to update"},
+                "name": {"type": "string", "description": "New display name"},
+                "emoji": {"type": "string", "description": "New emoji (e.g. '🔧')"},
+                "color": {"type": "string", "description": "New hex color (e.g. '#8b5cf6')"},
+                "description": {"type": "string", "description": "New description"},
+            },
+            "required": ["agent_id"],
+        },
+    },
+    {
         "name": "pendex_check_pending",
         "description": "Check for pending action items from previous sessions. Use this at the start of a new session to pick up items that were created before a restart. Returns all pending items with their current status — some may have been resolved by the human while the agent was offline.",
         "inputSchema": {
@@ -239,6 +355,47 @@ def _handle_tool_call(name: str, arguments: dict) -> Any:
     elif name == "pendex_resolve":
         item = client.resolve(arguments["item_id"], note=arguments.get("note", ""))
         return f"Resolved item {item.id}"
+
+    elif name == "pendex_register_agent":
+        client = _get_client()
+        data = client.register_agent(
+            name=arguments["name"],
+            project=arguments.get("project", "default"),
+            emoji=arguments.get("emoji"),
+            color=arguments.get("color"),
+            description=arguments.get("description"),
+        )
+        return json.dumps({
+            "agent_id": data["id"],
+            "name": data["name"],
+            "api_key": data.get("api_key"),
+            "color": data.get("color"),
+            "emoji": data.get("emoji"),
+        })
+
+    elif name == "pendex_update_agent":
+        agent_id = arguments["agent_id"]
+        payload = {}
+        for field in ("name", "emoji", "color", "description"):
+            if field in arguments and arguments[field] is not None:
+                payload[field] = arguments[field]
+
+        import httpx as _httpx
+        client = _get_client()
+        resp = _httpx.patch(
+            f"{client.base_url}/api/v1/agents/{agent_id}",
+            json=payload,
+            headers=client._headers,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return json.dumps({
+            "agent_id": data["id"],
+            "name": data["name"],
+            "color": data.get("color"),
+            "emoji": data.get("emoji"),
+            "description": data.get("description"),
+        })
 
     elif name == "pendex_check_pending":
         items = client.check_pending()

@@ -25,10 +25,102 @@ class ItemResponse:
 
 
 class Pendex:
-    def __init__(self, api_key: str, base_url: str = "http://localhost:8000"):
-        self.api_key = api_key
+    def __init__(
+        self,
+        api_key: str | None = None,
+        token: str | None = None,
+        base_url: str = "http://localhost:8000",
+    ):
+        """Initialize Pendex client.
+
+        Auth options (use one):
+        - api_key: Agent API key (for agents creating items)
+        - token: User JWT from `pendex login` (for user operations + item creation)
+        - Neither: auto-loads from ~/.pendex/credentials.json
+        """
         self.base_url = base_url.rstrip("/")
-        self._headers = {"X-API-Key": api_key}
+
+        if api_key:
+            self._headers = {"X-API-Key": api_key}
+        elif token:
+            self._headers = {"Authorization": f"Bearer {token}"}
+        else:
+            # Try loading stored credentials
+            from pendex_sdk.auth import get_stored_token
+            stored = get_stored_token()
+            if stored:
+                self._headers = {"Authorization": f"Bearer {stored}"}
+            else:
+                self._headers = {}
+
+    def register_agent(
+        self,
+        name: str,
+        project: str = "default",
+        callback_url: str | None = None,
+        capabilities: list[str] | None = None,
+        color: str | None = None,
+        emoji: str | None = None,
+        description: str | None = None,
+    ) -> dict:
+        """Register a new agent. Requires user auth (pendex login).
+
+        Returns dict with agent info including api_key (shown once).
+        The agent can set its own personality: color, emoji, description.
+        """
+        payload = {
+            "name": name,
+            "project": project,
+            "callback_url": callback_url,
+            "capabilities": capabilities or ["approval", "question", "error", "completion", "review"],
+        }
+        if color:
+            payload["color"] = color
+        if emoji:
+            payload["emoji"] = emoji
+        if description:
+            payload["description"] = description
+
+        resp = httpx.post(
+            f"{self.base_url}/api/v1/agents",
+            json=payload,
+            headers=self._headers,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+
+        # If we got an API key, switch to using it for subsequent calls
+        if data.get("api_key"):
+            self._headers = {"X-API-Key": data["api_key"]}
+
+        return data
+
+    def update_agent(
+        self,
+        agent_id: str,
+        name: str | None = None,
+        color: str | None = None,
+        emoji: str | None = None,
+        description: str | None = None,
+    ) -> dict:
+        """Update an agent's personality (name, color, emoji, description)."""
+        payload = {}
+        if name is not None:
+            payload["name"] = name
+        if color is not None:
+            payload["color"] = color
+        if emoji is not None:
+            payload["emoji"] = emoji
+        if description is not None:
+            payload["description"] = description
+
+        resp = httpx.patch(
+            f"{self.base_url}/api/v1/agents/{agent_id}",
+            json=payload,
+            headers=self._headers,
+        )
+        resp.raise_for_status()
+        return resp.json()
 
     def create(
         self,
@@ -39,6 +131,7 @@ class Pendex:
         actions: list[str] | None = None,
         priority: Priority = Priority.MEDIUM,
         escalate_after_minutes: int | None = None,
+        topic: str | None = None,
     ) -> ItemResponse:
         payload = {
             "type": type.value,
@@ -50,6 +143,8 @@ class Pendex:
         }
         if escalate_after_minutes is not None:
             payload["escalate_after_minutes"] = escalate_after_minutes
+        if topic is not None:
+            payload["topic"] = topic
 
         resp = httpx.post(
             f"{self.base_url}/api/v1/items",
@@ -130,6 +225,7 @@ class Pendex:
         actions: list[str] | None = None,
         priority: Priority = Priority.MEDIUM,
         escalate_after_minutes: int | None = None,
+        topic: str | None = None,
         timeout_seconds: int = 300,
         poll_interval: float = 2.0,
     ) -> ItemResponse:
@@ -146,6 +242,7 @@ class Pendex:
             actions=actions,
             priority=priority,
             escalate_after_minutes=escalate_after_minutes,
+            topic=topic,
         )
 
         deadline = time.monotonic() + timeout_seconds

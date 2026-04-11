@@ -28,7 +28,10 @@ def _read_pending() -> list[dict]:
 def _write_pending(items: list[dict]):
     DISPATCH_DIR.mkdir(parents=True, exist_ok=True)
     PENDING_FILE.write_text(json.dumps(items, indent=2))
-    os.chmod(PENDING_FILE, 0o600)
+    try:
+        os.chmod(PENDING_FILE, 0o600)
+    except (OSError, NotImplementedError):
+        pass
 
 
 def add_pending(item_id: str, item_type: str, title: str, agent_name: str = ""):
