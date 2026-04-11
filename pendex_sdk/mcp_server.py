@@ -175,8 +175,31 @@ TOOLS = [
                 },
                 "actions": {
                     "type": "array",
-                    "items": {"type": "string"},
-                    "description": "Available actions (e.g. ['approve', 'reject'] for approvals, ['respond'] for questions, ['retry', 'dismiss'] for errors, ['acknowledge'] for completions)",
+                    "items": {
+                        "oneOf": [
+                            {"type": "string"},
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "id": {"type": "string", "description": "Action identifier"},
+                                    "label": {"type": "string", "description": "Button label shown to user"},
+                                    "style": {"type": "string", "enum": ["primary", "danger", "default"]},
+                                    "input": {
+                                        "type": "object",
+                                        "description": "If set, clicking this action shows an editable text area before submitting",
+                                        "properties": {
+                                            "type": {"type": "string", "enum": ["textarea", "text"]},
+                                            "prefill": {"type": "string", "description": "Pre-filled text for the user to edit"},
+                                            "placeholder": {"type": "string"},
+                                            "label": {"type": "string", "description": "Label shown above the input"},
+                                        },
+                                    },
+                                },
+                                "required": ["id", "label"],
+                            },
+                        ],
+                    },
+                    "description": "Available actions. Simple strings like 'approve' or objects with input forms: {id, label, style?, input?: {type, prefill?, placeholder?}}. Use input.prefill to give the user a draft message they can edit before sending.",
                 },
                 "priority": {
                     "type": "string",
