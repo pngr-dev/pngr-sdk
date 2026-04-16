@@ -129,7 +129,19 @@ def _save_cached_agent_key(api_key: str, agent_id: str):
 TOOLS = [
     {
         "name": "pngr_create",
-        "description": "Create an action item in the Pngr queue. Use this when you need human approval, want to ask the user a question, report an error, or notify them of a completion.",
+        "description": (
+            "FIRE-AND-FORGET NOTIFICATION. Creates an item in the Pngr inbox without waiting for a response. "
+            "IMPORTANT CONTRACT: by default the user CANNOT act on this item — the inbox hides action buttons "
+            "and the response input form, because there is no path back to you. Only `Dismiss` is shown so the "
+            "user can clear it from their inbox. Use this strictly for one-way alerts (build finished, "
+            "deploy succeeded, error reported) where you don't need an answer.\n\n"
+            "If you do need a response, use `pngr_create_and_wait` instead — it blocks until the user "
+            "responds and returns their answer. Use `pngr_create` (this tool) ONLY when you genuinely don't "
+            "need a reply.\n\n"
+            "Advanced: set `expects_response=true` only if your runtime will later call `pngr_check_pending` "
+            "to discover the user's response, or your agent has a registered callback_url webhook. Setting "
+            "this flag without a pickup mechanism will lure the user into responding to nothing — don't do it."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -192,6 +204,16 @@ TOOLS = [
                     "type": "string",
                     "description": "Agent ID to send as. Use pngr_list_agents to see available agents. If omitted, uses the default agent.",
                 },
+                "expects_response": {
+                    "type": "boolean",
+                    "description": (
+                        "Set to true ONLY if your runtime will pick up the user's response via "
+                        "`pngr_check_pending` later, or the agent has a callback_url webhook. "
+                        "Default false — the inbox will hide action buttons and the input box for "
+                        "this item, since clicking them would deliver to nobody."
+                    ),
+                    "default": False,
+                },
             },
             "required": ["type", "title", "actions"],
         },
@@ -206,7 +228,14 @@ TOOLS = [
     },
     {
         "name": "pngr_create_and_wait",
-        "description": "Create an action item and wait for the human to respond. Blocks until the item is resolved or timeout is reached. Use this when you need the human's answer before continuing.",
+        "description": (
+            "BLOCKING REQUEST FOR A RESPONSE. Creates an item in the Pngr inbox, polls until the user "
+            "responds, and returns their action + message. The inbox shows full action buttons + a response "
+            "textarea, because there's a real listener (you) waiting on the other end.\n\n"
+            "Use this whenever you need the user's answer to continue — approval, a typed reply, a yes/no. "
+            "If you don't actually need a response, use `pngr_create` instead (fire-and-forget; the inbox "
+            "will hide interactive controls)."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -421,6 +450,7 @@ def _handle_tool_call(name: str, arguments: dict) -> Any:
             context=arguments.get("context"),
             topic=arguments.get("topic"),
             agent_id=arguments.get("agent_id"),
+            expects_response=arguments.get("expects_response", False),
         )
         return f"Created item {item.id} [{item.priority}] {item.title}"
 

@@ -29,7 +29,7 @@ class Pngr:
         self,
         api_key: str | None = None,
         token: str | None = None,
-        base_url: str = "http://localhost:8000",
+        base_url: str = "https://pngr.io",
     ):
         """Initialize Pngr client.
 
@@ -133,6 +133,7 @@ class Pngr:
         escalate_after_minutes: int | None = None,
         topic: str | None = None,
         agent_id: str | None = None,
+        expects_response: bool = False,
     ) -> ItemResponse:
         payload = {
             "type": type.value,
@@ -141,6 +142,7 @@ class Pngr:
             "context": context or {},
             "actions": actions or [],
             "priority": priority.value,
+            "expects_response": expects_response,
         }
         if escalate_after_minutes is not None:
             payload["escalate_after_minutes"] = escalate_after_minutes
@@ -162,12 +164,21 @@ class Pngr:
     def update(
         self,
         item_id: str,
+        title: str | None = None,
+        body: str | None = None,
         append_body: str | None = None,
+        actions: list | None = None,
         priority: Priority | None = None,
     ) -> ItemResponse:
         payload = {}
+        if title is not None:
+            payload["title"] = title
+        if body is not None:
+            payload["body"] = body
         if append_body:
             payload["append_body"] = append_body
+        if actions is not None:
+            payload["actions"] = actions
         if priority:
             payload["priority"] = priority.value
 
@@ -178,6 +189,15 @@ class Pngr:
         )
         resp.raise_for_status()
         return self._parse_item(resp.json())
+
+    def delete(self, item_id: str) -> bool:
+        resp = httpx.delete(
+            f"{self.base_url}/api/v1/items/{item_id}",
+            headers=self._headers,
+        )
+        resp.raise_for_status()
+        remove_pending(item_id)
+        return True
 
     def resolve(self, item_id: str, note: str = "") -> ItemResponse:
         resp = httpx.post(
@@ -246,6 +266,7 @@ class Pngr:
             priority=priority,
             escalate_after_minutes=escalate_after_minutes,
             topic=topic,
+            expects_response=True,
         )
 
         deadline = time.monotonic() + timeout_seconds
