@@ -5,7 +5,7 @@ Flow (no localhost server needed — works on remote machines):
 2. SDK prints a URL for the user to visit in their browser
 3. User visits URL, logs in, approves the code
 4. SDK polls POST /auth/device/token until approved
-5. SDK stores tokens in ~/.pendex/credentials.json
+5. SDK stores tokens in ~/.pngr/credentials.json
 
 Auto-refreshes expired tokens using the stored refresh_token.
 """
@@ -20,7 +20,7 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-CREDENTIALS_DIR = Path.home() / ".pendex"
+CREDENTIALS_DIR = Path.home() / ".pngr"
 CREDENTIALS_FILE = CREDENTIALS_DIR / "credentials.json"
 
 
@@ -32,7 +32,7 @@ def _secure_chmod(path: Path):
 
 
 def _store_credentials(creds: dict):
-    """Store credentials to ~/.pendex/credentials.json"""
+    """Store credentials to ~/.pngr/credentials.json"""
     CREDENTIALS_DIR.mkdir(parents=True, exist_ok=True)
     CREDENTIALS_FILE.write_text(json.dumps(creds, indent=2))
     _secure_chmod(CREDENTIALS_FILE)

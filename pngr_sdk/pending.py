@@ -1,6 +1,6 @@
 """Persistent pending items tracker.
 
-Stores item IDs created by this SDK instance to ~/.pendex/pending_items.json
+Stores item IDs created by this SDK instance to ~/.pngr/pending_items.json
 so they can be recovered after client restarts (Claude Code, Cursor, etc.).
 
 Items are added when created via create() or create_and_wait().
@@ -12,7 +12,7 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
-DISPATCH_DIR = Path.home() / ".pendex"
+DISPATCH_DIR = Path.home() / ".pngr"
 PENDING_FILE = DISPATCH_DIR / "pending_items.json"
 
 

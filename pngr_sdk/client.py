@@ -4,8 +4,8 @@ from dataclasses import dataclass, field
 
 import httpx
 
-from pendex_sdk.pending import add_pending, list_pending, remove_pending
-from pendex_sdk.types import ActionType, Priority
+from pngr_sdk.pending import add_pending, list_pending, remove_pending
+from pngr_sdk.types import ActionType, Priority
 
 logger = logging.getLogger(__name__)
 
@@ -24,19 +24,19 @@ class ItemResponse:
     raw: dict = field(repr=False, default_factory=dict)
 
 
-class Pendex:
+class Pngr:
     def __init__(
         self,
         api_key: str | None = None,
         token: str | None = None,
         base_url: str = "http://localhost:8000",
     ):
-        """Initialize Pendex client.
+        """Initialize Pngr client.
 
         Auth options (use one):
         - api_key: Agent API key (for agents creating items)
-        - token: User JWT from `pendex login` (for user operations + item creation)
-        - Neither: auto-loads from ~/.pendex/credentials.json
+        - token: User JWT from `pngr login` (for user operations + item creation)
+        - Neither: auto-loads from ~/.pngr/credentials.json
         """
         self.base_url = base_url.rstrip("/")
 
@@ -46,7 +46,7 @@ class Pendex:
             self._headers = {"Authorization": f"Bearer {token}"}
         else:
             # Try loading stored credentials
-            from pendex_sdk.auth import get_stored_token
+            from pngr_sdk.auth import get_stored_token
             stored = get_stored_token()
             if stored:
                 self._headers = {"Authorization": f"Bearer {stored}"}
@@ -63,7 +63,7 @@ class Pendex:
         emoji: str | None = None,
         description: str | None = None,
     ) -> dict:
-        """Register a new agent. Requires user auth (pendex login).
+        """Register a new agent. Requires user auth (pngr login).
 
         Returns dict with agent info including api_key (shown once).
         The agent can set its own personality: color, emoji, description.

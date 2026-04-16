@@ -1,22 +1,22 @@
-"""Pendex MCP Server — lets any MCP client (Claude Code, Cursor, etc.) create action items.
+"""Pngr MCP Server — lets any MCP client (Claude Code, Cursor, etc.) create action items.
 
 Tools:
-  - pendex_create: Create an action item in the queue
-  - pendex_create_and_wait: Create an item and wait for human response
-  - pendex_get: Get an item's current status
-  - pendex_list: List items in the queue
-  - pendex_resolve: Auto-resolve an item
+  - pngr_create: Create an action item in the queue
+  - pngr_create_and_wait: Create an item and wait for human response
+  - pngr_get: Get an item's current status
+  - pngr_list: List items in the queue
+  - pngr_resolve: Auto-resolve an item
 
 Usage:
   As a stdio MCP server (add to Claude Code config):
     {
       "mcpServers": {
-        "pendex": {
+        "pngr": {
           "command": "python",
-          "args": ["-m", "pendex_sdk.mcp_server"],
+          "args": ["-m", "pngr_sdk.mcp_server"],
           "env": {
-            "PENDEX_API_KEY": "dk_...",
-            "PENDEX_BASE_URL": "http://localhost:8000"
+            "PNGR_API_KEY": "dk_...",
+            "PNGR_BASE_URL": "http://localhost:8000"
           }
         }
       }
@@ -32,19 +32,19 @@ from typing import Any
 # MCP protocol constants
 JSONRPC_VERSION = "2.0"
 
-# Config from environment (all optional — auto-discovers from ~/.pendex/)
-API_KEY = os.environ.get("PENDEX_API_KEY", "")
-BASE_URL = os.environ.get("PENDEX_BASE_URL", "")
+# Config from environment (all optional — auto-discovers from ~/.pngr/)
+API_KEY = os.environ.get("PNGR_API_KEY", "")
+BASE_URL = os.environ.get("PNGR_BASE_URL", "")
 
 # Cached client
 _client_cache = None
 
 
 def _get_base_url() -> str:
-    """Get the Pendex server URL from env or stored credentials."""
+    """Get the Pngr server URL from env or stored credentials."""
     if BASE_URL:
         return BASE_URL
-    from pendex_sdk.auth import get_stored_credentials
+    from pngr_sdk.auth import get_stored_credentials
     creds = get_stored_credentials()
     if creds and creds.get("base_url"):
         return creds["base_url"]
@@ -52,42 +52,46 @@ def _get_base_url() -> str:
 
 
 def _get_client():
-    """Get or create a Pendex client. Auto-discovers credentials and agent.
+    """Get or create a Pngr client. Auto-discovers credentials and agent.
 
     Priority:
-    1. PENDEX_API_KEY env var (explicit agent key)
-    2. Cached agent key from ~/.pendex/agent.json
-    3. Auto-register agent using stored user token from `pendex login`
+    1. PNGR_API_KEY env var (explicit agent key)
+    2. User token from `pngr login` (multi-agent mode)
+
+    Token-based clients are re-created when the token changes (e.g. after auto-refresh).
     """
-    from pendex_sdk.client import Pendex
+    from pngr_sdk.client import Pngr
 
     global _client_cache
-    if _client_cache:
-        return _client_cache
 
     base_url = _get_base_url()
 
-    # Option 1: Explicit API key from env (single-agent mode)
+    # Option 1: Explicit API key from env (single-agent mode) — cache forever
     if API_KEY:
-        _client_cache = Pendex(api_key=API_KEY, base_url=base_url)
+        if not _client_cache:
+            _client_cache = Pngr(api_key=API_KEY, base_url=base_url)
         return _client_cache
 
-    # Option 2: User token (multi-agent mode — LLM picks agent per call)
-    from pendex_sdk.auth import get_stored_token
+    # Option 2: User token (multi-agent mode) — re-fetch token each call
+    # so auto-refresh kicks in when the old token expires
+    from pngr_sdk.auth import get_stored_token
     token = get_stored_token()
     if not token:
         raise RuntimeError(
-            "Not authenticated. Run: pendex login --url <server-url>"
+            "Not authenticated. Run: pngr login --url <server-url>"
         )
 
-    _client_cache = Pendex(token=token, base_url=base_url)
+    # Rebuild client if token changed (refreshed) or first call
+    if not _client_cache or _client_cache._headers.get("Authorization") != f"Bearer {token}":
+        _client_cache = Pngr(token=token, base_url=base_url)
+
     return _client_cache
 
 
 def _load_cached_agent_key() -> str | None:
-    """Load cached agent API key from ~/.pendex/agent.json"""
+    """Load cached agent API key from ~/.pngr/agent.json"""
     from pathlib import Path
-    agent_file = Path.home() / ".pendex" / "agent.json"
+    agent_file = Path.home() / ".pngr" / "agent.json"
     if not agent_file.exists():
         return None
     try:
@@ -100,15 +104,15 @@ def _load_cached_agent_key() -> str | None:
 def _clear_cached_agent_key():
     """Remove cached agent key (e.g. when it's invalid)."""
     from pathlib import Path
-    agent_file = Path.home() / ".pendex" / "agent.json"
+    agent_file = Path.home() / ".pngr" / "agent.json"
     if agent_file.exists():
         agent_file.unlink()
 
 
 def _save_cached_agent_key(api_key: str, agent_id: str):
-    """Save agent API key to ~/.pendex/agent.json for reuse across sessions."""
+    """Save agent API key to ~/.pngr/agent.json for reuse across sessions."""
     from pathlib import Path
-    agent_file = Path.home() / ".pendex" / "agent.json"
+    agent_file = Path.home() / ".pngr" / "agent.json"
     agent_file.parent.mkdir(parents=True, exist_ok=True)
     agent_file.write_text(json.dumps({
         "api_key": api_key,
@@ -124,8 +128,8 @@ def _save_cached_agent_key(api_key: str, agent_id: str):
 
 TOOLS = [
     {
-        "name": "pendex_create",
-        "description": "Create an action item in the Pendex queue. Use this when you need human approval, want to ask the user a question, report an error, or notify them of a completion.",
+        "name": "pngr_create",
+        "description": "Create an action item in the Pngr queue. Use this when you need human approval, want to ask the user a question, report an error, or notify them of a completion.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -186,14 +190,14 @@ TOOLS = [
                 },
                 "agent_id": {
                     "type": "string",
-                    "description": "Agent ID to send as. Use pendex_list_agents to see available agents. If omitted, uses the default agent.",
+                    "description": "Agent ID to send as. Use pngr_list_agents to see available agents. If omitted, uses the default agent.",
                 },
             },
             "required": ["type", "title", "actions"],
         },
     },
     {
-        "name": "pendex_list_agents",
+        "name": "pngr_list_agents",
         "description": "List all agents you own. Returns agent IDs, names, emojis, and colors. Use this to find the right agent_id when creating items.",
         "inputSchema": {
             "type": "object",
@@ -201,7 +205,7 @@ TOOLS = [
         },
     },
     {
-        "name": "pendex_create_and_wait",
+        "name": "pngr_create_and_wait",
         "description": "Create an action item and wait for the human to respond. Blocks until the item is resolved or timeout is reached. Use this when you need the human's answer before continuing.",
         "inputSchema": {
             "type": "object",
@@ -232,7 +236,7 @@ TOOLS = [
         },
     },
     {
-        "name": "pendex_get",
+        "name": "pngr_get",
         "description": "Get the current status of an action item by ID.",
         "inputSchema": {
             "type": "object",
@@ -243,7 +247,7 @@ TOOLS = [
         },
     },
     {
-        "name": "pendex_list",
+        "name": "pngr_list",
         "description": "List action items in the queue. Useful for checking what's pending.",
         "inputSchema": {
             "type": "object",
@@ -262,7 +266,63 @@ TOOLS = [
         },
     },
     {
-        "name": "pendex_resolve",
+        "name": "pngr_update",
+        "description": "Update an existing item's title, body, actions, or priority. Use this to post a status message (e.g. 'Looking into it...') and then replace it with the real content. Use pngr_get first to read the current message.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "item_id": {"type": "string", "description": "The item UUID to update"},
+                "title": {"type": "string", "description": "New title (replaces existing)"},
+                "body": {"type": "string", "description": "New body (replaces existing). Use append_body instead to add to existing."},
+                "append_body": {"type": "string", "description": "Text to append to existing body"},
+                "actions": {
+                    "type": "array",
+                    "items": {
+                        "oneOf": [
+                            {"type": "string"},
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "id": {"type": "string"},
+                                    "label": {"type": "string"},
+                                    "style": {"type": "string", "enum": ["primary", "danger", "default"]},
+                                    "input": {"type": "object"},
+                                },
+                                "required": ["id", "label"],
+                            },
+                        ],
+                    },
+                    "description": "New actions (replaces existing)",
+                },
+                "priority": {
+                    "type": "string",
+                    "enum": ["low", "medium", "high", "critical"],
+                },
+                "agent_id": {
+                    "type": "string",
+                    "description": "Agent ID (if using multi-agent mode)",
+                },
+            },
+            "required": ["item_id"],
+        },
+    },
+    {
+        "name": "pngr_delete",
+        "description": "Delete an item from the queue. The item is permanently removed from the thread.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "item_id": {"type": "string", "description": "The item UUID to delete"},
+                "agent_id": {
+                    "type": "string",
+                    "description": "Agent ID (if using multi-agent mode)",
+                },
+            },
+            "required": ["item_id"],
+        },
+    },
+    {
+        "name": "pngr_resolve",
         "description": "Auto-resolve an action item (agent-side resolution, no human needed).",
         "inputSchema": {
             "type": "object",
@@ -274,37 +334,69 @@ TOOLS = [
         },
     },
     {
-        "name": "pendex_register_agent",
-        "description": "Register a new agent with a name, personality (color, emoji), and description. Requires user auth (pendex login). Returns the agent ID and API key.",
+        "name": "pngr_register_agent",
+        "description": (
+            "Register a new agent with a name, personality (color, emoji), and description. "
+            "Requires user auth (pngr login). Returns the agent ID and API key. "
+            "The color is used as the agent's name text color in the inbox across dark and light themes — "
+            "pick a vivid, saturated mid-luminance hue readable on both #0a0a0a/#1a1a1a and #ffffff card backgrounds. "
+            "Avoid pastels (low contrast on white) and near-black/near-white colors."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "name": {"type": "string", "description": "Agent display name (e.g. 'deploy-bot')"},
                 "project": {"type": "string", "description": "Project name (default: 'default')"},
-                "emoji": {"type": "string", "description": "Emoji for the agent (e.g. '🚀')"},
-                "color": {"type": "string", "description": "Hex color (e.g. '#f97316'). Auto-assigned if not set."},
+                "emoji": {
+                    "type": "string",
+                    "description": "Single emoji representing the agent's role (e.g. '🚀' for deploys, '🔧' for build, '🔍' for reviews, '🤖' generic).",
+                },
+                "color": {
+                    "type": "string",
+                    "description": (
+                        "Hex color like '#06b6d4'. Used as the agent name text color in the inbox; must be readable on both dark and light card backgrounds. "
+                        "Good defaults from the built-in palette: "
+                        "#06b6d4 (cyan), #8b5cf6 (violet), #f97316 (orange), #22c55e (green), #ec4899 (pink), "
+                        "#eab308 (yellow), #3b82f6 (blue), #ef4444 (red), #14b8a6 (teal), #a855f7 (purple). "
+                        "Avoid pastels and near-black/near-white. Auto-assigned from the palette if omitted."
+                    ),
+                },
                 "description": {"type": "string", "description": "What this agent does"},
             },
             "required": ["name"],
         },
     },
     {
-        "name": "pendex_update_agent",
-        "description": "Update an agent's personality — name, color, emoji, or description. Use this to customize how the agent appears in the Pendex inbox.",
+        "name": "pngr_update_agent",
+        "description": (
+            "Update an agent's personality — name, color, emoji, or description. Use this to customize how the agent appears in the Pngr inbox. "
+            "When changing color, pick a vivid mid-luminance hue readable on both dark (#0a0a0a/#1a1a1a) and light (#ffffff) backgrounds. "
+            "Avoid pastels and near-black/near-white."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "agent_id": {"type": "string", "description": "Agent ID to update"},
                 "name": {"type": "string", "description": "New display name"},
-                "emoji": {"type": "string", "description": "New emoji (e.g. '🔧')"},
-                "color": {"type": "string", "description": "New hex color (e.g. '#8b5cf6')"},
+                "emoji": {
+                    "type": "string",
+                    "description": "Single emoji representing the agent's role (e.g. '🔧', '🚀', '🔍', '🤖').",
+                },
+                "color": {
+                    "type": "string",
+                    "description": (
+                        "New hex color like '#8b5cf6'. Must be readable on both dark and light card backgrounds. "
+                        "Safe palette: #06b6d4, #8b5cf6, #f97316, #22c55e, #ec4899, #eab308, #3b82f6, #ef4444, #14b8a6, #a855f7. "
+                        "Avoid pastels and near-black/near-white."
+                    ),
+                },
                 "description": {"type": "string", "description": "New description"},
             },
             "required": ["agent_id"],
         },
     },
     {
-        "name": "pendex_check_pending",
+        "name": "pngr_check_pending",
         "description": "Check for pending action items from previous sessions. Use this at the start of a new session to pick up items that were created before a restart. Returns all pending items with their current status — some may have been resolved by the human while the agent was offline.",
         "inputSchema": {
             "type": "object",
@@ -317,8 +409,8 @@ TOOLS = [
 def _handle_tool_call(name: str, arguments: dict) -> Any:
     client = _get_client()
 
-    if name == "pendex_create":
-        from pendex_sdk.types import ActionType, Priority
+    if name == "pngr_create":
+        from pngr_sdk.types import ActionType, Priority
 
         item = client.create(
             type=ActionType(arguments["type"]),
@@ -332,7 +424,7 @@ def _handle_tool_call(name: str, arguments: dict) -> Any:
         )
         return f"Created item {item.id} [{item.priority}] {item.title}"
 
-    elif name == "pendex_list_agents":
+    elif name == "pngr_list_agents":
         import httpx as _httpx
         resp = _httpx.get(
             f"{client.base_url}/api/v1/agents",
@@ -345,8 +437,8 @@ def _handle_tool_call(name: str, arguments: dict) -> Any:
             for a in agents
         ])
 
-    elif name == "pendex_create_and_wait":
-        from pendex_sdk.types import ActionType, Priority
+    elif name == "pngr_create_and_wait":
+        from pngr_sdk.types import ActionType, Priority
 
         timeout = arguments.get("timeout_seconds", 300)
         try:
@@ -368,19 +460,21 @@ def _handle_tool_call(name: str, arguments: dict) -> Any:
         except TimeoutError:
             return f"Timeout: no response within {timeout} seconds"
 
-    elif name == "pendex_get":
+    elif name == "pngr_get":
         item = client.get(arguments["item_id"])
         return json.dumps({
             "id": item.id,
             "type": item.type,
             "title": item.title,
+            "body": item.raw.get("body", ""),
+            "actions": item.raw.get("actions", []),
             "status": item.status,
             "priority": item.priority,
             "action": item.action,
             "message": item.message,
         })
 
-    elif name == "pendex_list":
+    elif name == "pngr_list":
         items = client.list(
             status=arguments.get("status"),
             limit=arguments.get("limit", 20),
@@ -390,17 +484,38 @@ def _handle_tool_call(name: str, arguments: dict) -> Any:
             for i in items
         ])
 
-    elif name == "pendex_resolve":
+    elif name == "pngr_update":
+        from pngr_sdk.types import Priority
+        item = client.update(
+            item_id=arguments["item_id"],
+            title=arguments.get("title"),
+            body=arguments.get("body"),
+            append_body=arguments.get("append_body"),
+            actions=arguments.get("actions"),
+            priority=Priority(arguments["priority"]) if arguments.get("priority") else None,
+        )
+        return json.dumps({
+            "id": item.id,
+            "title": item.title,
+            "status": item.status,
+            "priority": item.priority,
+        })
+
+    elif name == "pngr_delete":
+        client.delete(arguments["item_id"])
+        return f"Deleted item {arguments['item_id']}"
+
+    elif name == "pngr_resolve":
         item = client.resolve(arguments["item_id"], note=arguments.get("note", ""))
         return f"Resolved item {item.id}"
 
-    elif name == "pendex_register_agent":
+    elif name == "pngr_register_agent":
         # register_agent needs user auth (Bearer token), not agent API key
-        from pendex_sdk.client import Pendex as _P
-        from pendex_sdk.auth import get_stored_token as _gst
+        from pngr_sdk.client import Pngr as _P
+        from pngr_sdk.auth import get_stored_token as _gst
         token = _gst()
         if not token:
-            return "Error: Not authenticated. Run: pendex login"
+            return "Error: Not authenticated. Run: pngr login"
         user_client = _P(token=token, base_url=_get_base_url())
         data = user_client.register_agent(
             name=arguments["name"],
@@ -417,7 +532,7 @@ def _handle_tool_call(name: str, arguments: dict) -> Any:
             "emoji": data.get("emoji"),
         })
 
-    elif name == "pendex_update_agent":
+    elif name == "pngr_update_agent":
         agent_id = arguments["agent_id"]
         payload = {}
         for field in ("name", "emoji", "color", "description"):
@@ -425,7 +540,7 @@ def _handle_tool_call(name: str, arguments: dict) -> Any:
                 payload[field] = arguments[field]
 
         # update_agent needs user auth (Bearer token)
-        from pendex_sdk.auth import get_stored_token as _gst2
+        from pngr_sdk.auth import get_stored_token as _gst2
         import httpx as _httpx
         token = _gst2()
         headers = {"Authorization": f"Bearer {token}"} if token else client._headers
@@ -444,7 +559,7 @@ def _handle_tool_call(name: str, arguments: dict) -> Any:
             "description": data.get("description"),
         })
 
-    elif name == "pendex_check_pending":
+    elif name == "pngr_check_pending":
         items = client.check_pending()
         if not items:
             return "No pending items from previous sessions."
@@ -493,10 +608,10 @@ async def main():
             # Check for pending items from previous sessions
             pending_note = ""
             try:
-                from pendex_sdk.pending import list_pending
+                from pngr_sdk.pending import list_pending
                 pending = list_pending()
                 if pending:
-                    pending_note = f" — {len(pending)} pending item(s) from previous sessions. Use pendex_check_pending to review."
+                    pending_note = f" — {len(pending)} pending item(s) from previous sessions. Use pngr_check_pending to review."
             except Exception:
                 pass
 
@@ -506,7 +621,7 @@ async def main():
                 "result": {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "pendex", "version": "0.1.0", "description": f"Pendex Agent Action Queue{pending_note}"},
+                    "serverInfo": {"name": "pngr", "version": "0.1.0", "description": f"Pngr Agent Action Queue{pending_note}"},
                 },
             })
 

@@ -1,17 +1,17 @@
-# Pendex SDK
+# Pngr SDK
 
-Python SDK for [Pendex](https://pendex.dev) — the action queue for AI agents.
+Python SDK for [Pngr](https://pngr.dev) — the action queue for AI agents.
 
 ```bash
-pip install pendex-sdk
+pip install pngr-sdk
 ```
 
 ## Quick Start
 
 ```python
-from pendex_sdk import Pendex, ActionType
+from pngr_sdk import Pngr, ActionType
 
-d = Pendex(api_key="your-api-key")
+d = Pngr(api_key="your-api-key")
 
 # Create an item and wait for human response
 result = d.create_and_wait(
@@ -38,10 +38,10 @@ print(result.message)  # "Ship it!"
 ## CLI
 
 ```bash
-pendex login          # Authenticate via browser
-pendex logout         # Remove credentials
-pendex whoami         # Show current user
-pendex pending        # Check items from previous sessions
+pngr login          # Authenticate via browser
+pngr logout         # Remove credentials
+pngr whoami         # Show current user
+pngr pending        # Check items from previous sessions
 ```
 
 ## MCP Server (Claude Code / Cursor)
@@ -51,19 +51,19 @@ Add to your MCP config:
 ```json
 {
   "mcpServers": {
-    "pendex": {
+    "pngr": {
       "command": "python",
-      "args": ["-m", "pendex_sdk.mcp_server"],
+      "args": ["-m", "pngr_sdk.mcp_server"],
       "env": {
-        "PENDEX_API_KEY": "your-api-key",
-        "PENDEX_BASE_URL": "https://your-pendex-instance.com"
+        "PNGR_API_KEY": "your-api-key",
+        "PNGR_BASE_URL": "https://your-pngr-instance.com"
       }
     }
   }
 }
 ```
 
-Available tools: `pendex_create`, `pendex_create_and_wait`, `pendex_get`, `pendex_list`, `pendex_resolve`, `pendex_check_pending`.
+Available tools: `pngr_create`, `pngr_create_and_wait`, `pngr_get`, `pngr_list`, `pngr_resolve`, `pngr_check_pending`.
 
 ## Patterns
 
@@ -89,7 +89,7 @@ print(result.message)
 
 ### Recover after restart
 ```python
-# Items are tracked in ~/.pendex/pending_items.json
+# Items are tracked in ~/.pngr/pending_items.json
 results = d.check_pending()
 for item in results:
     if item.status == "resolved":
