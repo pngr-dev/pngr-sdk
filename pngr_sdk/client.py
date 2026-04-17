@@ -323,6 +323,12 @@ class Pngr:
             time.sleep(poll_interval)
             current = self.get(item.id)
             if current.status in WAIT_EXIT_STATUSES:
+                # The reply was delivered to us synchronously here, so ack
+                # the item now. Otherwise it sits in awaiting_pickup and the
+                # human sees "waiting for agent pickup" even though we
+                # already have the answer.
+                if current.status == "awaiting_pickup":
+                    current = self.acknowledge(item.id)
                 return current
 
         raise TimeoutError(
