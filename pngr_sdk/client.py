@@ -9,7 +9,13 @@ from pngr_sdk.types import ActionType, Priority
 
 logger = logging.getLogger(__name__)
 
-RESOLVED_STATUSES = {"resolved", "dismissed", "auto_resolved", "responded"}
+TERMINAL_STATUSES = {"resolved", "dismissed", "auto_resolved"}
+# Statuses that unblock create_and_wait — the user has interacted in some way.
+# Note: awaiting_pickup stays OUT of TERMINAL_STATUSES so check_pending can
+# still surface the item to a later session until the agent acknowledges.
+WAIT_EXIT_STATUSES = TERMINAL_STATUSES | {"responded", "awaiting_pickup"}
+# Back-compat alias for older callers.
+RESOLVED_STATUSES = WAIT_EXIT_STATUSES
 
 
 @dataclass
@@ -21,6 +27,7 @@ class ItemResponse:
     priority: str
     action: str | None = None
     message: str | None = None
+    resume_context: dict | None = None
     raw: dict = field(repr=False, default_factory=dict)
 
 
@@ -134,6 +141,7 @@ class Pngr:
         topic: str | None = None,
         agent_id: str | None = None,
         expects_response: bool = False,
+        resume_context: dict | None = None,
     ) -> ItemResponse:
         payload = {
             "type": type.value,
@@ -150,6 +158,8 @@ class Pngr:
             payload["topic"] = topic
         if agent_id is not None:
             payload["agent_id"] = agent_id
+        if resume_context is not None:
+            payload["resume_context"] = resume_context
 
         resp = httpx.post(
             f"{self.base_url}/api/v1/items",
@@ -225,6 +235,7 @@ class Pngr:
             priority=data["priority"],
             action=action,
             message=message,
+            resume_context=data.get("resume_context"),
             raw=data,
         )
 
@@ -235,9 +246,43 @@ class Pngr:
         )
         resp.raise_for_status()
         item = self._parse_item(resp.json())
-        if item.status in RESOLVED_STATUSES:
+        # Only drop from local pending once the item is truly terminal.
+        # awaiting_pickup and responded items should persist so later sessions
+        # can still surface them via check_pending.
+        if item.status in TERMINAL_STATUSES:
             remove_pending(item.id)
         return item
+
+    def acknowledge(self, item_id: str, note: str = "") -> ItemResponse:
+        """Confirm this agent picked up and processed the user's response.
+        Moves AWAITING_PICKUP -> RESOLVED. Idempotent: acking a resolved item
+        returns the item unchanged.
+        """
+        resp = httpx.post(
+            f"{self.base_url}/api/v1/items/{item_id}/acknowledge",
+            json={"note": note},
+            headers=self._headers,
+        )
+        resp.raise_for_status()
+        item = self._parse_item(resp.json())
+        remove_pending(item.id)
+        return item
+
+    def pickup_queue(self, agent_id: str | None = None) -> list[ItemResponse]:
+        """Server-side query: items in AWAITING_PICKUP for the calling agent.
+        Works cross-platform (Claude Code, Claude Web) without relying on
+        local pending-file state.
+        """
+        params = {}
+        if agent_id is not None:
+            params["agent_id"] = agent_id
+        resp = httpx.get(
+            f"{self.base_url}/api/v1/items/pickup-queue",
+            params=params,
+            headers=self._headers,
+        )
+        resp.raise_for_status()
+        return [self._parse_item(d) for d in resp.json()]
 
     def create_and_wait(
         self,
@@ -251,11 +296,14 @@ class Pngr:
         topic: str | None = None,
         timeout_seconds: int = 300,
         poll_interval: float = 2.0,
+        resume_context: dict | None = None,
     ) -> ItemResponse:
         """Create an item and block until a human responds or timeout is reached.
 
         Returns the item with action/message populated from the human's response.
-        Raises TimeoutError if no response within timeout_seconds.
+        Raises TimeoutError if no response within timeout_seconds. On timeout
+        the item stays durably queued; a later session can pick it up via
+        pickup_queue() once the user responds.
         """
         item = self.create(
             type=type,
@@ -267,36 +315,55 @@ class Pngr:
             escalate_after_minutes=escalate_after_minutes,
             topic=topic,
             expects_response=True,
+            resume_context=resume_context,
         )
 
         deadline = time.monotonic() + timeout_seconds
         while time.monotonic() < deadline:
             time.sleep(poll_interval)
             current = self.get(item.id)
-            if current.status in RESOLVED_STATUSES:
+            if current.status in WAIT_EXIT_STATUSES:
                 return current
 
         raise TimeoutError(
             f"Item {item.id} was not resolved within {timeout_seconds} seconds"
         )
 
-    def check_pending(self) -> list[ItemResponse]:
-        """Check all pending items from previous sessions.
+    def check_pending(self, agent_id: str | None = None) -> list[ItemResponse]:
+        """Surface items that need this agent's attention.
 
-        Returns items that have been resolved since they were created.
-        Still-open items remain in the pending list for future checks.
+        Combines two sources:
+        1. Server-side pickup queue — items in awaiting_pickup for this agent
+           (works cross-platform; returns items even if this machine didn't
+           create them).
+        2. Local pending file — items this SDK instance created, in case any
+           still-open items from prior sessions were missed above.
+
+        Results are deduplicated by item id.
         """
-        pending = list_pending()
-        results = []
-        for entry in pending:
+        results_by_id: dict[str, ItemResponse] = {}
+
+        # 1. Server-side queue (primary source, cross-platform)
+        try:
+            for item in self.pickup_queue(agent_id=agent_id):
+                results_by_id[item.id] = item
+        except httpx.HTTPStatusError as e:
+            # Auth issues or server errors shouldn't block the local fallback.
+            logger.warning(f"pickup_queue failed ({e}); falling back to local pending file")
+
+        # 2. Local pending file (back-compat + catches items the agent
+        # created but that aren't yet awaiting_pickup).
+        for entry in list_pending():
+            if entry["item_id"] in results_by_id:
+                continue
             try:
                 item = self.get(entry["item_id"])
-                results.append(item)
+                results_by_id[item.id] = item
             except httpx.HTTPStatusError:
-                # Item might have been deleted — clean it up
                 remove_pending(entry["item_id"])
                 logger.warning(f"Pending item {entry['item_id']} not found, removed")
-        return results
+
+        return list(results_by_id.values())
 
     def list(self, status: str | None = None, limit: int = 100) -> list[ItemResponse]:
         params = {"limit": limit}

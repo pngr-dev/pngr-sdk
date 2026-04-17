@@ -79,7 +79,7 @@ def _refresh_tokens(creds: dict) -> dict | None:
         return None
 
 
-def login(base_url: str = "http://localhost:8000", timeout: int = 600) -> dict:
+def login(base_url: str = "https://pngr.io", timeout: int = 600) -> dict:
     """Authenticate via device authorization flow."""
     resp = httpx.post(f"{base_url}/api/v1/auth/device")
     resp.raise_for_status()

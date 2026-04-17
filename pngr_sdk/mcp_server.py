@@ -1,11 +1,26 @@
-"""Pngr MCP Server — lets any MCP client (Claude Code, Cursor, etc.) create action items.
+"""Pngr MCP Server — lets any MCP client (Claude Code, Cursor, Claude Web, etc.)
+create action items.
+
+DEFAULT USAGE FOR LLMS:
+  Use `pngr_create` (one-way, fire-and-forget) by default. You do NOT wait.
+  If you also need the user's response later, set `expects_response=true` and
+  attach a `resume_context` blob — then, in a later session, call
+  `pngr_check_pending` to retrieve any user replies together with the context
+  you stored. Acknowledge each picked-up item with `pngr_acknowledge`.
+
+  Only use `pngr_create_and_wait` when you genuinely can and will block
+  synchronously for a short answer — it has a hard timeout and the waiting
+  session may die before the user replies. If that happens, the item is still
+  durably queued; a later session will pick it up via `pngr_check_pending`.
 
 Tools:
-  - pngr_create: Create an action item in the queue
-  - pngr_create_and_wait: Create an item and wait for human response
-  - pngr_get: Get an item's current status
-  - pngr_list: List items in the queue
-  - pngr_resolve: Auto-resolve an item
+  - pngr_create           : default; one-way message (optionally + resume_context)
+  - pngr_check_pending    : poll for user replies waiting for this agent
+  - pngr_acknowledge      : confirm you picked up a reply (AWAITING_PICKUP -> RESOLVED)
+  - pngr_create_and_wait  : short synchronous block (use sparingly — has timeout)
+  - pngr_get / pngr_list  : inspect items
+  - pngr_update / pngr_delete / pngr_resolve
+  - pngr_register_agent / pngr_update_agent / pngr_list_agents
 
 Usage:
   As a stdio MCP server (add to Claude Code config):
@@ -130,17 +145,24 @@ TOOLS = [
     {
         "name": "pngr_create",
         "description": (
-            "FIRE-AND-FORGET NOTIFICATION. Creates an item in the Pngr inbox without waiting for a response. "
-            "IMPORTANT CONTRACT: by default the user CANNOT act on this item — the inbox hides action buttons "
-            "and the response input form, because there is no path back to you. Only `Dismiss` is shown so the "
-            "user can clear it from their inbox. Use this strictly for one-way alerts (build finished, "
-            "deploy succeeded, error reported) where you don't need an answer.\n\n"
-            "If you do need a response, use `pngr_create_and_wait` instead — it blocks until the user "
-            "responds and returns their answer. Use `pngr_create` (this tool) ONLY when you genuinely don't "
-            "need a reply.\n\n"
-            "Advanced: set `expects_response=true` only if your runtime will later call `pngr_check_pending` "
-            "to discover the user's response, or your agent has a registered callback_url webhook. Setting "
-            "this flag without a pickup mechanism will lure the user into responding to nothing — don't do it."
+            "DEFAULT TOOL FOR SENDING A MESSAGE TO THE HUMAN. One-way, does not block. "
+            "This should be your go-to choice whenever you want to notify or ask the user something.\n\n"
+            "TWO MODES:\n"
+            "1) Pure fire-and-forget (default, expects_response=false): a notification — build "
+            "finished, deploy done, error report. The inbox hides action buttons and the reply box "
+            "because there is no path back to you. Only `Dismiss` is shown so the user can clear it.\n"
+            "2) Deferred-reply (expects_response=true + resume_context): you want an answer but you "
+            "will NOT wait here. Set `expects_response=true` AND attach a `resume_context` blob "
+            "describing what to do when a future session picks up the reply. The inbox then shows "
+            "the full action buttons and reply textarea. When the user responds, the item moves to "
+            "AWAITING_PICKUP; a later session calls `pngr_check_pending` to retrieve the reply + "
+            "your resume_context, does the work, then calls `pngr_acknowledge`.\n\n"
+            "AVOID `pngr_create_and_wait` UNLESS you truly need to block synchronously for a short "
+            "answer. It has a timeout and your session may die before the user replies. Prefer the "
+            "deferred-reply pattern above for anything non-immediate.\n\n"
+            "CROSS-PLATFORM: resume_context is plain JSON — works identically on Claude Code and "
+            "Claude Web. For Claude Web, prefer a `link` URL you can fetch later; for Claude Code, "
+            "you can also use `plan_file` paths in the repo."
         ),
         "inputSchema": {
             "type": "object",
@@ -207,12 +229,30 @@ TOOLS = [
                 "expects_response": {
                     "type": "boolean",
                     "description": (
-                        "Set to true ONLY if your runtime will pick up the user's response via "
-                        "`pngr_check_pending` later, or the agent has a callback_url webhook. "
-                        "Default false — the inbox will hide action buttons and the input box for "
-                        "this item, since clicking them would deliver to nobody."
+                        "Set true when you want the user's reply but will NOT block here — a "
+                        "later session will pick it up via `pngr_check_pending` and acknowledge "
+                        "via `pngr_acknowledge`. When true, you SHOULD also pass `resume_context` "
+                        "so the picking-up session has enough breadcrumbs to continue. Default "
+                        "false — the inbox hides action buttons for true fire-and-forget."
                     ),
                     "default": False,
+                },
+                "resume_context": {
+                    "type": "object",
+                    "description": (
+                        "Breadcrumbs attached to the item so a later session can resume. Use when "
+                        "`expects_response=true`. Recommended shape: {info: 'short summary of what "
+                        "to do next', link: 'https://...'}. `link` is preferred for cross-platform "
+                        "use (Claude Web + Claude Code both can fetch URLs). Claude Code agents may "
+                        "also include `plan_file`, `branch`, or other local references. Max 32KB."
+                    ),
+                    "properties": {
+                        "info": {"type": "string", "description": "Short free-text summary of what to do when the reply arrives."},
+                        "link": {"type": "string", "description": "URL the resuming session can fetch for more detail. Preferred for cross-platform."},
+                        "plan_file": {"type": "string", "description": "Path to a plan/state file (Claude Code only)."},
+                        "branch": {"type": "string", "description": "Git branch the work is on (Claude Code only)."},
+                    },
+                    "additionalProperties": True,
                 },
             },
             "required": ["type", "title", "actions"],
@@ -229,12 +269,15 @@ TOOLS = [
     {
         "name": "pngr_create_and_wait",
         "description": (
-            "BLOCKING REQUEST FOR A RESPONSE. Creates an item in the Pngr inbox, polls until the user "
-            "responds, and returns their action + message. The inbox shows full action buttons + a response "
-            "textarea, because there's a real listener (you) waiting on the other end.\n\n"
-            "Use this whenever you need the user's answer to continue — approval, a typed reply, a yes/no. "
-            "If you don't actually need a response, use `pngr_create` instead (fire-and-forget; the inbox "
-            "will hide interactive controls)."
+            "SHORT SYNCHRONOUS WAIT. Creates an item and blocks the current tool call until the "
+            "user responds or the timeout fires (default 300s, hard max).\n\n"
+            "PREFER `pngr_create` + `pngr_check_pending` FOR MOST CASES. Use this tool only when "
+            "you genuinely expect the user to answer within a minute or two AND you can hold the "
+            "session open. If the session dies mid-wait, or the timeout hits before the user "
+            "replies, the item is still durably queued — a later session will pick it up via "
+            "`pngr_check_pending`. In that case, also pass `resume_context` so the later session "
+            "knows what to do.\n\n"
+            "On timeout this raises — catch it and continue; the item is not lost."
         ),
         "inputSchema": {
             "type": "object",
@@ -260,6 +303,15 @@ TOOLS = [
                     "description": "Max seconds to wait for response (default: 300)",
                     "default": 300,
                 },
+                "resume_context": {
+                    "type": "object",
+                    "description": (
+                        "Breadcrumbs attached to the item in case this wait times out or the "
+                        "session dies. A later session reading `pngr_check_pending` will see "
+                        "this blob alongside the user's reply. Same shape as `pngr_create.resume_context`."
+                    ),
+                    "additionalProperties": True,
+                },
             },
             "required": ["type", "title", "actions"],
         },
@@ -283,7 +335,14 @@ TOOLS = [
             "properties": {
                 "status": {
                     "type": "string",
-                    "enum": ["open", "snoozed", "responded", "resolved", "dismissed"],
+                    "enum": [
+                        "open",
+                        "snoozed",
+                        "responded",
+                        "awaiting_pickup",
+                        "resolved",
+                        "dismissed",
+                    ],
                     "description": "Filter by status (default: all)",
                 },
                 "limit": {
@@ -426,10 +485,47 @@ TOOLS = [
     },
     {
         "name": "pngr_check_pending",
-        "description": "Check for pending action items from previous sessions. Use this at the start of a new session to pick up items that were created before a restart. Returns all pending items with their current status — some may have been resolved by the human while the agent was offline.",
+        "description": (
+            "POLL FOR USER REPLIES WAITING FOR THIS AGENT. Call this at the start of a new session "
+            "— and any time you want to see if the user has responded to earlier items — to pick up "
+            "replies that arrived while no agent was listening.\n\n"
+            "Returns items in AWAITING_PICKUP for this agent, each with the user's action + message "
+            "and the `resume_context` you attached at creation time. Work through each item (read "
+            "resume_context, do the implied work, optionally fetch resume_context.link or read "
+            "resume_context.plan_file), then call `pngr_acknowledge` on each so it moves to RESOLVED.\n\n"
+            "Works identically on Claude Code and Claude Web — the query runs server-side against "
+            "the authenticated agent's queue."
+        ),
         "inputSchema": {
             "type": "object",
-            "properties": {},
+            "properties": {
+                "agent_id": {
+                    "type": "string",
+                    "description": "Optional — which agent's queue to poll. If omitted, uses the default/first agent.",
+                },
+            },
+        },
+    },
+    {
+        "name": "pngr_acknowledge",
+        "description": (
+            "CONFIRM YOU PICKED UP A USER REPLY. After reading an item returned by "
+            "`pngr_check_pending` and doing the work it implies, call this to move the item from "
+            "AWAITING_PICKUP to RESOLVED. This closes the loop so the human sees 'Resolved' in "
+            "the inbox instead of a lingering 'waiting for agent' chip.\n\n"
+            "Idempotent: acknowledging an already-resolved item is a no-op. Failing to acknowledge "
+            "means the item will keep surfacing in `pngr_check_pending` on future sessions."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "item_id": {"type": "string", "description": "The item UUID to acknowledge."},
+                "note": {
+                    "type": "string",
+                    "description": "Optional note about what you did with the user's reply.",
+                },
+            },
+            "required": ["item_id"],
         },
     },
 ]
@@ -451,6 +547,7 @@ def _handle_tool_call(name: str, arguments: dict) -> Any:
             topic=arguments.get("topic"),
             agent_id=arguments.get("agent_id"),
             expects_response=arguments.get("expects_response", False),
+            resume_context=arguments.get("resume_context"),
         )
         return f"Created item {item.id} [{item.priority}] {item.title}"
 
@@ -480,15 +577,20 @@ def _handle_tool_call(name: str, arguments: dict) -> Any:
                 priority=Priority(arguments.get("priority", "medium")),
                 context=arguments.get("context"),
                 timeout_seconds=timeout,
+                resume_context=arguments.get("resume_context"),
             )
             return json.dumps({
                 "item_id": result.id,
                 "status": result.status,
                 "action": result.action,
                 "message": result.message,
+                "resume_context": result.resume_context,
             })
         except TimeoutError:
-            return f"Timeout: no response within {timeout} seconds"
+            return (
+                f"Timeout: no response within {timeout} seconds. The item is still durably "
+                f"queued — a later session calling pngr_check_pending will see any reply."
+            )
 
     elif name == "pngr_get":
         item = client.get(arguments["item_id"])
@@ -590,21 +692,50 @@ def _handle_tool_call(name: str, arguments: dict) -> Any:
         })
 
     elif name == "pngr_check_pending":
-        items = client.check_pending()
+        items = client.check_pending(agent_id=arguments.get("agent_id"))
         if not items:
-            return "No pending items from previous sessions."
-        resolved = [i for i in items if i.status in ("resolved", "dismissed", "auto_resolved", "responded")]
-        still_open = [i for i in items if i.status not in ("resolved", "dismissed", "auto_resolved", "responded")]
-        parts = []
-        if resolved:
-            parts.append(f"{len(resolved)} item(s) resolved since last session:")
-            for i in resolved:
-                parts.append(f"  - [{i.type}] {i.title} → {i.action or i.status}" + (f": {i.message}" if i.message else ""))
-        if still_open:
-            parts.append(f"{len(still_open)} item(s) still waiting for human response:")
-            for i in still_open:
-                parts.append(f"  - [{i.type}] {i.title} (status: {i.status})")
-        return "\n".join(parts)
+            return "No pending items. Nothing to pick up."
+
+        awaiting = [i for i in items if i.status == "awaiting_pickup"]
+        terminal = [i for i in items if i.status in ("resolved", "dismissed", "auto_resolved")]
+        still_open = [
+            i for i in items
+            if i.status not in ("awaiting_pickup", "resolved", "dismissed", "auto_resolved")
+        ]
+
+        payload: dict = {"summary": "", "awaiting_pickup": [], "other": []}
+
+        if awaiting:
+            payload["awaiting_pickup"] = [
+                {
+                    "item_id": i.id,
+                    "type": i.type,
+                    "title": i.title,
+                    "user_action": i.action,
+                    "user_message": i.message,
+                    "resume_context": i.resume_context,
+                }
+                for i in awaiting
+            ]
+            payload["summary"] += (
+                f"{len(awaiting)} item(s) awaiting your pickup. Read resume_context on each, "
+                f"do the implied work, then call pngr_acknowledge(item_id) to close the loop. "
+            )
+
+        if terminal or still_open:
+            payload["other"] = [
+                {"item_id": i.id, "title": i.title, "status": i.status, "user_action": i.action}
+                for i in (terminal + still_open)
+            ]
+
+        if not payload["summary"]:
+            payload["summary"] = "No items awaiting pickup; any listed under 'other' are informational."
+
+        return json.dumps(payload)
+
+    elif name == "pngr_acknowledge":
+        item = client.acknowledge(arguments["item_id"], note=arguments.get("note", ""))
+        return f"Acknowledged item {item.id} — now {item.status}."
 
     else:
         raise ValueError(f"Unknown tool: {name}")
